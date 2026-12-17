@@ -49,7 +49,7 @@ creationForm=function(kind){
  const isProject=kind==='project',scopeId=projectId,root=modal(isProject?'새 프로젝트':'새 대화'),form=make('form',undefined,'form create-sheet');
  let selectedEngine=null;
  const nameLabel=make('label',isProject?'프로젝트 이름':'대화 이름'),name=make('input');name.name='title';name.required=true;name.maxLength=150;name.placeholder=isProject?'프로젝트 이름':'무엇을 이야기할까요?';nameLabel.append(name);
- const engineHeading=make('div','에이전트','creation-label'),grid=make('div',undefined,'engine-grid'),note=make('p','실행 주체를 선택하세요. 프로필·모델은 실행기와 별개입니다.','engine-note');
+ const engineHeading=make('div','에이전트','creation-label'),grid=make('div',undefined,'engine-grid'),note=make('p','함께 대화할 에이전트를 선택하세요.','engine-note');
  const engineInput=make('input');engineInput.name='engine_id';engineInput.type='hidden';
  const modelLabel=make('label','모델'),model=make('select');model.name='model';model.required=true;
  for(const value of ['claude-sonnet-5-5','claude-opus-5-5']){const o=make('option',value);o.value=value;model.append(o);}modelLabel.append(model);
@@ -57,12 +57,12 @@ creationForm=function(kind){
  const blank=make('option','기본 대화 동료');blank.value='';profiles.append(blank);
  const choices=isProject?(navigation.agent_choices||[]):state.agents.filter(a=>a.provider==='claude-code'&&a.model);
  for(const a of choices){const o=make('option',a.name+' · '+a.model);o.value=a.id;profiles.append(o);}profileLabel.append(profiles);options.append(summary,profileLabel);
- const unavailable=make('details',undefined,'profile-options');unavailable.append(make('summary','비활성 에이전트의 연결 제한'));
- for(const engine of engines().filter(e=>!e.enabled))unavailable.append(make('p',engine.name+' · '+engine.reason,'engine-note'));
+ const unavailable=make('details',undefined,'profile-options');unavailable.append(make('summary','에이전트 연결 제한 · 상세'));
+ for(const engine of engines())unavailable.append(make('p',engine.name+' · '+engine.reason,'engine-note'));
  const footer=make('div',undefined,'creation-footer'),submit=make('button',isProject?'프로젝트 만들기':'대화 시작','primary');submit.type='submit';submit.disabled=true;
  for(const engine of engines()){
-  const card=button('',()=>{selectedEngine=engine.id;engineInput.value=engine.id;for(const b of grid.children)b.setAttribute('aria-pressed',String(b===card));note.textContent=engine.reason+' · 로그인/모델 가용성은 호출 시 확인합니다.';submit.disabled=false;},'engine-card');
-  card.dataset.engineId=engine.id;card.disabled=!engine.enabled;card.setAttribute('aria-pressed','false');card.title=engine.reason;card.append(make('strong',engine.name),make('small',engine.enabled?'도구 없음':'미연결'));grid.append(card);
+  const card=button('',()=>{selectedEngine=engine.id;engineInput.value=engine.id;for(const b of grid.children)b.setAttribute('aria-pressed',String(b===card));note.textContent=engine.name+' · 선택 가능. 연결 상태와 모델 사용 여부는 보낼 때 확인합니다.';submit.disabled=false;},'engine-card');
+  card.dataset.engineId=engine.id;card.disabled=!engine.enabled;card.setAttribute('aria-pressed','false');card.title=engine.enabled?'선택 가능':'미연결 · 연결 제한 상세 참고';card.append(make('strong',engine.name),make('small',engine.enabled?'선택 가능':'미연결'));grid.append(card);
  }
  profiles.onchange=()=>{const a=choices.find(a=>a.id===profiles.value);if(a){model.value=a.model;grid.querySelector('[data-engine-id="'+a.provider+'"]')?.click();}};
  // A topic inherits its current executor visibly; project creation requires a choice.
