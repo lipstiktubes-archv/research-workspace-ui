@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -68,6 +69,27 @@ def agent_configuration(c):
 def configured_agent(a):
     return a.get('status')!='tombstoned' and a.get('provider')=='claude-code' and a.get('model') in MODELS and a.get('credential_ref')==CREDENTIAL and a.get('allowed_tools')==[]
 
+def execution_catalog():
+    # Installation discovery is not a claim of login or model availability.
+    return [
+        {'id':'claude-code','name':'Claude Code','installed':Path(CLI).is_file(),'enabled':Path(CLI).is_file(),'reason':'고정 argv · 도구 없음 · 엄격한 JSON/실제 canonical 모델 확인 · 기존 로그인 참조'},
+        {'id':'codex','name':'Codex','installed':bool(shutil.which('codex')),'enabled':False,'reason':'CLI 설치 확인. read-only sandbox는 tool-free가 아니며 exec JSONL의 실제 canonical 모델/provider 신원 경계가 미확립되어 비활성입니다.'},
+        {'id':'hermes','name':'Hermes','installed':bool(shutil.which('hermes')),'enabled':False,'reason':'CLI 설치 확인. one-shot은 자동 승인/텍스트 출력이며 usage-file은 실제 canonical provider 신원 증명이 아니므로 비활성입니다.'},
+    ]
+
+def creation_configuration(c,b,project=False):
+    """Explicit runner selection, independent of optional saved role profiles."""
+    require(b.get('engine_id')=='claude-code','이 실행기는 안전한 tool-free/실제 모델 신원 경계를 충족하지 않아 비활성입니다.',409)
+    require(b.get('model') in MODELS,'지원 모델을 명시적으로 선택하세요.')
+    source={'name':'대화 동료','role':'근거와 불확실성을 구분하는 대화 동료','provider':'claude-code','model':b['model'],'credential_ref':CREDENTIAL,'allowed_tools':[]}
+    if b.get('profile_id'):
+        source_scope=validate_scope(b.get('agent_scope')) if project else scope()
+        with project_scope(source_scope): profile=get(c,b['profile_id'],'agent')
+        require(configured_agent(profile),'지원되는 프로필을 선택하세요.',409)
+        require(profile['revision']==b.get('agent_revision'),'프로필이 변경되었습니다. 다시 선택하세요.',409)
+        source.update(name=profile['name'],role=profile['role'])
+    return source
+
 def agent_choices(c):
     # Explicit single-user registration projection; no role or credential values.
     return [{k:a[k] for k in ('id','project_id','revision','name','provider','model')} for r in c.execute("SELECT data FROM objects WHERE kind='agent' ORDER BY rowid") if configured_agent(a:=json.loads(r['data']))]
@@ -98,7 +120,7 @@ def workspace_catalog():
             with project_scope(p['id']): aid=ensure_agent(c,p['title'])
             projects.append({'id':p['id'],'title':p['title'],'revision':p['revision'],'agent_id':aid})
         threads=[{k:v[k] for k in ('id','title','project_id','agent_id') if k in v} for row in c.execute("SELECT data FROM objects WHERE kind='thread' ORDER BY rowid") if (v:=json.loads(row['data'])).get('status')!='tombstoned']
-        return {'contract':'workspace.v39','home_scope':HOME,'projects':projects,'threads':threads,'agent_choices':agent_choices(c),'execution_engines':['claude-code']}
+        return {'contract':'workspace.v39','home_scope':HOME,'projects':projects,'threads':threads,'agent_choices':agent_choices(c),'execution_engines':['claude-code'],'engine_catalog':execution_catalog()}
 
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
 def uid(): return str(uuid.uuid4())
@@ -437,15 +459,21 @@ def _mutate(path,b,connection):
     with nullcontext(connection) as c:
         if path=='/api/projects':
             require(scope()==HOME,'프로젝트 생성은 홈 스코프에서 요청하세요.')
-            require(not any(k in b for k in ('provider','model','credential_ref','allowed_tools')),'실행 설정 대신 등록된 agent_id를 선택하세요.')
             ident=uid(); title=clean_text(b.get('title'),150)
-            source_scope=validate_scope(b.get('agent_scope'))
-            with project_scope(source_scope): source=get(c,b.get('agent_id'),'agent')
-            require(configured_agent(source),'실행 설정이 등록된 에이전트를 선택하세요.',409)
-            require(b.get('agent_revision')==source['revision'],'에이전트 설정이 변경되었습니다. 다시 선택하세요.',409)
+            if 'engine_id' in b:
+                require(not any(k in b for k in ('provider','credential_ref','allowed_tools','agent_id')),'실행기 선택과 프로필 참조만 허용합니다.')
+                source=creation_configuration(c,b,project=True)
+                selected={'engine_id':b['engine_id'],'profile_id':b.get('profile_id')}
+            else:
+                require(not any(k in b for k in ('provider','model','credential_ref','allowed_tools')),'실행 설정 대신 등록된 agent_id를 선택하세요.')
+                source_scope=validate_scope(b.get('agent_scope'))
+                with project_scope(source_scope): source=get(c,b.get('agent_id'),'agent')
+                require(configured_agent(source),'실행 설정이 등록된 에이전트를 선택하세요.',409)
+                require(b.get('agent_revision')==source['revision'],'에이전트 설정이 변경되었습니다. 다시 선택하세요.',409)
+                selected={'id':source['id'],'project_id':source_scope,'revision':source['revision']}
             with project_scope(ident):
                 project=save(c,'project',{'id':ident,'title':title},0)
-                agent=save(c,'agent',{**{k:source[k] for k in ('name','role','provider','model','credential_ref','allowed_tools')},'selected_registration':{'id':source['id'],'project_id':source_scope,'revision':source['revision']}},0)
+                agent=save(c,'agent',{**{k:source[k] for k in ('name','role','provider','model','credential_ref','allowed_tools')},'selected_registration':selected},0)
                 aid=agent['id']
                 c.execute('INSERT INTO workspace_agents VALUES(?,?)',(ident,aid))
             return {**project,'agent_id':aid}
@@ -465,9 +493,16 @@ def _mutate(path,b,connection):
             require(b.get('allowed_tools')==[],'현재 안전한 도구 권한은 없음([])만 지원합니다.')
             return save(c,'agent',{'id':b.get('id') or uid(),'name':clean_text(b.get('name'),80),'provider':'claude-code','model':b['model'],'role':clean_text(b.get('role'),500),'allowed_tools':[],'credential_ref':CREDENTIAL},b.get('base_revision',0))
         if path=='/api/threads':
-            require(not any(k in b for k in ('provider','model','credential_ref','allowed_tools')),'실행 설정 대신 이 스코프의 agent_id를 선택하세요.')
             previous=get(c,b['id'],'thread') if b.get('id') else {}
-            aid=b.get('agent_id')
+            if 'engine_id' in b:
+                require(not previous,'기존 대화의 담당은 등록 프로필로 변경하세요.')
+                require(not any(k in b for k in ('provider','credential_ref','allowed_tools','agent_id')),'실행기 선택과 프로필 참조만 허용합니다.')
+                config=creation_configuration(c,b)
+                matching=next((a for a in listing(c,'agent') if all(a.get(k)==v for k,v in config.items())),None)
+                aid=(matching or save(c,'agent',config,0))['id']
+            else:
+                require(not any(k in b for k in ('provider','model','credential_ref','allowed_tools')),'실행 설정 대신 이 스코프의 agent_id를 선택하세요.')
+                aid=b.get('agent_id')
             if aid is not None:
                 agent=get(c,aid,'agent');require(configured_agent(agent),'실행 설정이 등록된 에이전트를 선택하세요.',409)
             return save(c,'thread',{**previous,'id':b.get('id') or uid(),'title':clean_text(b.get('title'),150),**({'agent_id':aid} if aid is not None else {})},b.get('base_revision',0))
@@ -564,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 # Versioned candidate assets are activated only by loading this new backend.
                 # Existing process still serves untouched app/* until coordinator restart.
-                files={'/':('app/item39/index.html','text/html; charset=utf-8'),'/app-v39.js':('app/item39/app.js','text/javascript; charset=utf-8'),'/style-v39.css':('app/item39/style.css','text/css; charset=utf-8'),'/fonts.css':('app/fonts.css','text/css; charset=utf-8')}
+                files={'/':('app/item39r2/index.html','text/html; charset=utf-8'),'/shell-v39r2.js':('app/item39r2/shell.js','text/javascript; charset=utf-8'),'/core-v39r2.js':('app/item39/app.js','text/javascript; charset=utf-8'),'/style-v39r2.css':('app/item39r2/style.css','text/css; charset=utf-8'),'/app-v39.js':('app/item39/app.js','text/javascript; charset=utf-8'),'/style-v39.css':('app/item39/style.css','text/css; charset=utf-8'),'/fonts.css':('app/fonts.css','text/css; charset=utf-8')}
                 require(p.path in files,'찾을 수 없습니다.',404)
                 name,mime=files[p.path]; self.respond(200,(ROOT/name).read_bytes(),mime)
         except Fault as e: self.respond(e.status,{'error':e.message})
@@ -599,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
             require(not any(re.search('token|password|secret|api.?key',k,re.I) for k in b),'credential 값은 입력받지 않습니다.')
             if self.path!='/api/jobs': clean_text(b.get('request_key'),100)
             if self.path=='/api/threads':
-                clean_text(b.get('agent_id'),100)
+                clean_text(b.get('engine_id') if 'engine_id' in b else b.get('agent_id'),100)
             with project_scope(validate_scope(b.get('project_id'))):
                 self.respond(200,mutate(self.path,b))
         except Fault as e: self.respond(e.status,{'error':e.message})
