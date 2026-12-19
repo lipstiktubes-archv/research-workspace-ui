@@ -59,6 +59,7 @@ tools/
 tests/*
 !tests/test_item39.py
 !tests/test_item39r2.py
+!tests/test_item55.py
 !tests/test_access_jwt.py
 # Prior UI candidates are retained locally but are not the published v39 app.
 app/app.js
